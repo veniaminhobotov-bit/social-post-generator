@@ -10,11 +10,8 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-const HF_TOKEN = process.env.HF_TOKEN;
 
-console.log("HF_TOKEN loaded:", HF_TOKEN ? "YES" : "NO");
-
-// Улучшенный промпт: запрещаем копировать инструкцию
+// Улучшенный промпт
 const SYSTEM_PROMPT = `Ты — SMM-специалист и арт-директор.
 Твоя задача: создать пост и описание картинки для него.
 
@@ -27,44 +24,22 @@ const SYSTEM_PROMPT = `Ты — SMM-специалист и арт-директ�
 ЗАПРЕЩЕНО: Писать "English prompt for stable diffusion", "simple style" или другие общие фразы. Только конкретное описание объекта из запроса!`;
 
 async function generateImage(prompt) {
-  if (!HF_TOKEN) return null;
   try {
-    console.log("START Image Gen...");
+    console.log("START Image Gen via Pollinations...");
     
-    // Используем AbortController для таймаута (Render free tier limit ~60s)
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 45000); // 45 сек таймаут
-
-    let response = await fetch("https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5", {
-      headers: { Authorization: `Bearer ${HF_TOKEN}`, "Content-Type": "application/json" },
-      method: "POST",
-      body: JSON.stringify({ inputs: prompt }),
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
-
-    // Обработка "спящей" модели
-    if (response.status === 503) {
-      console.log("Model loading (503), waiting 20s...");
-      await new Promise(r => setTimeout(r, 20000));
-      
-      const retryController = new AbortController();
-      const retryTimeout = setTimeout(() => retryController.abort(), 40000);
-      
-      response = await fetch("https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5", {
-        headers: { Authorization: `Bearer ${HF_TOKEN}`, "Content-Type": "application/json" },
-        method: "POST",
-        body: JSON.stringify({ inputs: prompt }),
-        signal: retryController.signal
-      });
-      clearTimeout(retryTimeout);
+    // Кодируем промпт для URL
+    const encodedPrompt = encodeURIComponent(prompt);
+    const imageUrl = `https://image.pollinations.ai/prompt/${encodedPrompt}?width=1024&height=1024&nologo=true&seed=${Math.floor(Math.random() * 10000)}`;
+    
+    // Проверяем, что картинка действительно существует (HEAD запрос)
+    const response = await fetch(imageUrl, { method: 'HEAD' });
+    
+    if (response.ok && response.headers.get('content-type')?.includes('image')) {
+      console.log("Image URL generated successfully!");
+      return imageUrl; // Возвращаем прямую ссылку
+    } else {
+      throw new Error(`Pollinations returned status: ${response.status}`);
     }
-
-    if (!response.ok) throw new Error(`HF API Error: ${response.status}`);
-
-    const buffer = await response.arrayBuffer();
-    console.log("Image generated successfully!");
-    return `data:image/png;base64,${Buffer.from(buffer).toString('base64')}`;
     
   } catch (e) {
     console.error("Image gen FAILED:", e.message);
@@ -83,7 +58,7 @@ app.post('/api/generate', async (req, res) => {
         { role: "user", content: `Тема: "${topic}". Площадка: ${platform}. Тон: ${tone}. Создай пост.` }
       ],
       model: "openai/gpt-oss-120b",
-      temperature: 0.8, // Чуть выше температура для креативности
+      temperature: 0.8,
       max_tokens: 600
     });
 
@@ -108,7 +83,7 @@ app.post('/api/generate', async (req, res) => {
     if (imagePrompt && !imagePrompt.includes("English prompt for stable diffusion")) {
       imageUrl = await generateImage(imagePrompt);
     } else {
-      console.log("SKIP IMAGE: Bad prompt detected (model copied instruction)");
+      console.log("SKIP IMAGE: Bad prompt detected");
     }
 
     res.json({ success: true, data: { text: postText, image: imageUrl } });
