@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Social Post Gen v2 + AI</title>
+    <style>
+        body { font-family: sans-serif; background: #f4f4f9; display: flex; justify-content: center; padding: 20px; margin: 0; }
+        .container { background: white; padding: 30px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); width: 100%; max-width: 500px; }
+        h1 { text-align: center; color: #333; }
+        input, select { width: 100%; padding: 12px; margin-bottom: 15px; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; }
+        button { width: 100%; padding: 14px; background: #6c5ce7; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; }
+        button:disabled { background: #ccc; }
+        .result-box { margin-top: 20px; padding: 20px; background: #f8f9fa; border-radius: 12px; display: none; border-left: 5px solid #6c5ce7; }
+        img { width: 100%; border-radius: 8px; margin-bottom: 15px; display: none; }
+        .post-text { white-space: pre-wrap; line-height: 1.6; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🤖 Post Gen + 🎨 AI Art</h1>
+        <input type="text" id="topic" placeholder="Тема (например: Космические коты)">
+        <select id="platform"><option value="Instagram">Instagram</option><option value="Telegram">Telegram</option><option value="ВКонтакте">ВКонтакте</option></select>
+        <select id="tone"><option value="Веселый">Веселый 😄</option><option value="Серьезный">Серьезный 🧐</option><option value="Продающий">Продающий 🔥</option></select>
+        <button onclick="generate()" id="btn">Сгенерировать</button>
+        
+        <div id="result" class="result-box">
+            <img id="ai-img" src="">
+            <div id="text" class="post-text"></div>
+        </div>
+    </div>
+    <script>
+        async function generate() {
+            const btn = document.getElementById('btn');
+            const resBox = document.getElementById('result');
+            const img = document.getElementById('ai-img');
+            const txt = document.getElementById('text');
+            
+            btn.disabled = true; btn.innerText = 'Генерирую... (ждите 10-30 сек)';
+            resBox.style.display = 'none'; img.style.display = 'none';
+            
+            try {
+                const r = await fetch('/api/generate', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        topic: document.getElementById('topic').value,
+                        platform: document.getElementById('platform').value,
+                        tone: document.getElementById('tone').value
+                    })
+                });
+                const d = await r.json();
+                if(d.success) {
+                    txt.innerText = d.data.text;
+                    if(d.data.image) { img.src = d.data.image; img.style.display = 'block'; }
+                    resBox.style.display = 'block';
+                } else alert('Ошибка: ' + d.error);
+            } catch(e) { alert('Ошибка сети'); }
+            finally { btn.disabled = false; btn.innerText = 'Сгенерировать'; }
+        }
+    </script>
+</body>
+</html>
