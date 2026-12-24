@@ -12,52 +12,59 @@ app.use(express.static(path.join(__dirname, 'public')));
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 const HF_TOKEN = process.env.HF_TOKEN;
 
-console.log("HF_TOKEN loaded:", HF_TOKEN ? "YES (starts with " + HF_TOKEN.substring(0,5) + "...)" : "NO");
+console.log("HF_TOKEN loaded:", HF_TOKEN ? "YES" : "NO");
 
-const MODEL_URL = "https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5";
+// Улучшенный промпт: запрещаем копировать инструкцию
+const SYSTEM_PROMPT = `Ты — SMM-специалист и арт-директор.
+Твоя задача: создать пост и описание картинки для него.
 
-const SYSTEM_PROMPT = `Ты — SMM-специалист. 
-КРИТИЧЕСКИ ВАЖНО: Твой ответ ДОЛЖЕН начинаться СТРОГО с этой строки:
-[IMAGE: English prompt for stable diffusion v1.5, simple style, clear subject, high quality]
-Затем идет заголовок поста.
-Затем текст поста.
-Никаких вступлений типа "Конечно". Сразу начинай с [IMAGE:`;
+ПРАВИЛА ФОРМАТА (СТРОГО):
+1. Первая строка должна начинаться с [IMAGE: и содержать ТВОЕ уникальное описание картинки на английском языке. НЕ копируй этот текст! Опиши конкретно тему запроса.
+   Пример для темы "Кот": [IMAGE: Cute fluffy ginger cat sitting on a windowsill, sunlight, photorealistic, 8k]
+2. Вторая строка: Заголовок поста.
+3. Далее: Текст поста.
+
+ЗАПРЕЩЕНО: Писать "English prompt for stable diffusion", "simple style" или другие общие фразы. Только конкретное описание объекта из запроса!`;
 
 async function generateImage(prompt) {
-  if (!HF_TOKEN) {
-    console.log("SKIP IMAGE: No HF_TOKEN");
-    return null;
-  }
+  if (!HF_TOKEN) return null;
   try {
-    console.log("START Image Gen for prompt:", prompt.substring(0, 50) + "...");
+    console.log("START Image Gen...");
     
-    // Первый запрос
-    let response = await fetch(MODEL_URL, {
+    // Используем AbortController для таймаута (Render free tier limit ~60s)
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45000); // 45 сек таймаут
+
+    let response = await fetch("https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5", {
       headers: { Authorization: `Bearer ${HF_TOKEN}`, "Content-Type": "application/json" },
       method: "POST",
       body: JSON.stringify({ inputs: prompt }),
+      signal: controller.signal
     });
+    clearTimeout(timeoutId);
 
-    // Если модель загружается (503), ждем и пробуем снова
+    // Обработка "спящей" модели
     if (response.status === 503) {
       console.log("Model loading (503), waiting 20s...");
       await new Promise(r => setTimeout(r, 20000));
       
-      response = await fetch(MODEL_URL, {
+      const retryController = new AbortController();
+      const retryTimeout = setTimeout(() => retryController.abort(), 40000);
+      
+      response = await fetch("https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5", {
         headers: { Authorization: `Bearer ${HF_TOKEN}`, "Content-Type": "application/json" },
         method: "POST",
         body: JSON.stringify({ inputs: prompt }),
+        signal: retryController.signal
       });
+      clearTimeout(retryTimeout);
     }
 
-    if (!response.ok) {
-      throw new Error(`HF API Error: ${response.status} ${response.statusText}`);
-    }
+    if (!response.ok) throw new Error(`HF API Error: ${response.status}`);
 
     const buffer = await response.arrayBuffer();
-    const base64 = Buffer.from(buffer).toString('base64');
     console.log("Image generated successfully!");
-    return `data:image/png;base64,${base64}`;
+    return `data:image/png;base64,${Buffer.from(buffer).toString('base64')}`;
     
   } catch (e) {
     console.error("Image gen FAILED:", e.message);
@@ -73,16 +80,14 @@ app.post('/api/generate', async (req, res) => {
     const completion = await groq.chat.completions.create({
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: `Тема: "${topic}". Площадка: ${platform}. Тон: ${tone}.` }
+        { role: "user", content: `Тема: "${topic}". Площадка: ${platform}. Тон: ${tone}. Создай пост.` }
       ],
       model: "openai/gpt-oss-120b",
-      temperature: 0.7,
+      temperature: 0.8, // Чуть выше температура для креативности
       max_tokens: 600
     });
 
     const aiResponse = completion.choices[0].message.content;
-    console.log("AI Response start:", aiResponse.substring(0, 100));
-
     let imagePrompt = "", postText = aiResponse;
 
     // Парсинг
@@ -92,18 +97,18 @@ app.post('/api/generate', async (req, res) => {
       if (end !== -1) {
         imagePrompt = aiResponse.substring(start, end).trim();
         postText = aiResponse.substring(end + 1).trim();
-        console.log("Extracted Image Prompt:", imagePrompt);
-      } else {
-        console.log("ERROR: Found [IMAGE: but no closing ]");
+        console.log("Extracted Prompt:", imagePrompt);
       }
     } else {
-      console.log("WARNING: No [IMAGE:] tag found in AI response!");
+      console.log("WARNING: No [IMAGE:] tag found!");
     }
 
     // Генерация картинки
     let imageUrl = null;
-    if (imagePrompt) {
+    if (imagePrompt && !imagePrompt.includes("English prompt for stable diffusion")) {
       imageUrl = await generateImage(imagePrompt);
+    } else {
+      console.log("SKIP IMAGE: Bad prompt detected (model copied instruction)");
     }
 
     res.json({ success: true, data: { text: postText, image: imageUrl } });
