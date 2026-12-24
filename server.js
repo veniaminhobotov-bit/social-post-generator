@@ -1,7 +1,6 @@
 const express = require('express');
 const cors = require('cors');
 const { Groq } = require('groq-sdk');
-const Replicate = require('replicate');
 const path = require('path');
 require('dotenv').config();
 
@@ -11,20 +10,61 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-const replicate = new Replicate({ auth: process.env.REPLICATE_API_TOKEN });
+const HF_TOKEN = process.env.HF_TOKEN;
 
-const SYSTEM_PROMPT = `Ты — SMM-специалист и арт-директор. 
-ОБЯЗАТЕЛЬНЫЙ ФОРМАТ ОТВЕТА:
-Строка 1: [IMAGE: Detailed English prompt for Stable Diffusion XL. Subject, style, lighting, 8k, photorealistic].
-Строка 2: Заголовок поста.
-Строка 3+: Текст поста.
-Правила текста: Живой русский язык, без штампов.`;
+// Используем более легкую и быструю модель v1.5
+const MODEL_URL = "https://api-inference.huggingface.co/models/runwayml/stable-diffusion-v1-5";
+
+const SYSTEM_PROMPT = `Ты — SMM-специалист. 
+ОБЯЗАТЕЛЬНЫЙ ФОРМАТ:
+1. [IMAGE: English prompt for stable diffusion, simple style, clear subject].
+2. Заголовок.
+3. Текст поста.
+Пиши живо, без штампов.`;
+
+async function generateImage(prompt) {
+  if (!HF_TOKEN) return null;
+  try {
+    const response = await fetch(MODEL_URL, {
+      headers: { 
+        Authorization: `Bearer ${HF_TOKEN}`,
+        "Content-Type": "application/json" 
+      },
+      method: "POST",
+      body: JSON.stringify({ inputs: prompt }),
+    });
+
+    if (!response.ok) {
+      // Если модель "спит" (503), ждем и пробуем еще раз
+      if (response.status === 503) {
+        console.log("Model loading, waiting 15s...");
+        await new Promise(r => setTimeout(r, 15000));
+        // Повторный запрос
+        const retryResponse = await fetch(MODEL_URL, {
+            headers: { Authorization: `Bearer ${HF_TOKEN}`, "Content-Type": "application/json" },
+            method: "POST",
+            body: JSON.stringify({ inputs: prompt }),
+        });
+        if (!retryResponse.ok) throw new Error("Retry failed");
+        const buffer = await retryResponse.arrayBuffer();
+        return `data:image/png;base64,${Buffer.from(buffer).toString('base64')}`;
+      }
+      throw new Error(`HF Error: ${response.status}`);
+    }
+
+    const buffer = await response.arrayBuffer();
+    return `data:image/png;base64,${Buffer.from(buffer).toString('base64')}`;
+    
+  } catch (e) {
+    console.error("Image gen failed:", e.message);
+    return null; // Возвращаем null, но НЕ ломаем запрос
+  }
+}
 
 app.post('/api/generate', async (req, res) => {
   try {
     const { topic, platform, tone } = req.body;
     
-    // 1. Генерируем текст и промпт
     const completion = await groq.chat.completions.create({
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
@@ -47,18 +87,13 @@ app.post('/api/generate', async (req, res) => {
       }
     }
 
-    // 2. Генерируем картинку через Replicate
+    // Генерируем картинку параллельно (не блокируя ответ, если что-то пойдет не так)
     let imageUrl = null;
-    if (imagePrompt) {
-      console.log("Generating image via Replicate...");
-      const output = await replicate.run(
-        "stability-ai/sdxl:39ed52f2a78e934b3ba6e2a89f5b1c712de7dfea535525255b1aa35c5565e08b",
-        { input: { prompt: imagePrompt, width: 1024, height: 1024 } }
-      );
-      // Replicate возвращает массив URL
-      imageUrl = Array.isArray(output) ? output[0] : output;
+    if (imagePrompt && HF_TOKEN) {
+      imageUrl = await generateImage(imagePrompt);
     }
 
+    // Всегда возвращаем успех, даже если картинки нет
     res.json({ success: true, data: { text: postText, image: imageUrl } });
   } catch (error) {
     console.error(error);
